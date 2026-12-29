@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kempiskan: Compress PDF</title>
+<style>
+:root{--bg:#e6ecf5;--card:#fff;--ink:#14213d;--muted:#56627a;--line:#b9c5da;--accent:#2447d8;--ok:#0b7a53;--err:#b42318;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#101728;--card:#19223a;--ink:#eef2fb;--muted:#a7b3cc;--line:#384565;--accent:#6c8cff;--ok:#4fd1a1;--err:#ff8a80;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif;padding:32px 16px}
+main{max-width:560px;margin:auto}
+h1{font-size:clamp(2rem,8vw,3.2rem);line-height:1.05;letter-spacing:-.03em;margin:0 0 8px}
+p{color:var(--muted);margin:0 0 20px}
+#drop{display:block;background:var(--card);border:2px dashed var(--line);border-radius:16px;padding:40px 16px;text-align:center;cursor:pointer;overflow-wrap:anywhere}
+#drop.over,#drop:hover,#drop:focus-within{border-color:var(--accent)}
+#file{position:absolute;opacity:0;width:1px;height:1px}
+fieldset{border:0;padding:0;margin:20px 0}
+legend{font-weight:600;margin-bottom:6px}
+fieldset label{display:block;padding:6px 0;cursor:pointer}
+small{color:var(--muted)}
+input[type=radio]{accent-color:var(--accent)}
+button,.btn{display:block;width:100%;padding:14px;border:0;border-radius:10px;background:var(--accent);color:#fff;font:600 1rem system-ui,sans-serif;text-align:center;text-decoration:none;cursor:pointer}
+button:disabled{opacity:.45;cursor:default}
+progress{width:100%;accent-color:var(--accent);margin-top:16px}
+#status{margin-top:12px;text-align:center}
+#status.err{color:var(--err)}
+#result{background:var(--card);border-radius:16px;padding:20px;margin-top:8px}
+.bar{height:28px;border-radius:6px;background:var(--line);margin:4px 0 12px;transition:width .8s}
+#barNew{background:var(--ok)}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <h1>Kempiskan PDF-mu</h1>
+  <p>File diproses di browser kamu dan tidak diunggah ke server. Maksimal 500 MB.</p>
+
+  <label id="drop">
+    <input type="file" id="file" accept="application/pdf,.pdf">
+    <span id="name">Tarik PDF ke sini atau klik untuk memilih</span>
+  </label>
+
+  <fieldset id="modes">
+    <legend>Tingkat kompresi</legend>
+    <label><input type="radio" name="mode" value="ringan"> Ringan <small>(teks tetap bisa disalin, hasil kecil pengaruhnya)</small></label>
+    <label><input type="radio" name="mode" value="sedang" checked> Sedang <small>(cocok untuk hasil scan)</small></label>
+    <label><input type="radio" name="mode" value="kuat"> Kuat <small>(ukuran terkecil, gambar lebih buram)</small></label>
+    <small>Sedang dan Kuat mengubah tiap halaman jadi gambar, sehingga teks dan link tidak bisa diklik atau disalin.</small>
+  </fieldset>
+
+  <button id="go" disabled>Kompres PDF</button>
+  <progress id="prog" value="0" max="1" hidden></progress>
+  <div id="status" role="status"></div>
+
+  <section id="result" hidden>
+    <div>Sebelum: <b id="sizeOld"></b></div>
+    <div class="bar" style="width:100%"></div>
+    <div>Sesudah: <b id="sizeNew"></b></div>
+    <div class="bar" id="barNew"></div>
+    <p id="summary"></p>
+    <a class="btn" id="download">Unduh PDF</a>
+  </section>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const PRESET = { sedang: { dpi: 120, q: 0.65 }, kuat: { dpi: 85, q: 0.45 } };
+const MAX = 500 * 1048576;
+let file = null, url = null, busy = false;
+
+const fmt = b => b < 1048576 ? (b / 1024).toFixed(1) + ' KB' : (b / 1048576).toFixed(2) + ' MB';
+
+function say(text, isError) {
+  $('status').textContent = text;
+  $('status').className = isError ? 'err' : '';
+}
+
+function pick(f) {
+  if (!f || busy) return;
+  $('result').hidden = true;
+  const ok = f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf');
+  const big = f.size > MAX;
+  const heavy = f.size > 100 * 1048576;
+  const ringan = document.querySelector('[value=ringan]');
+  ringan.disabled = heavy;
+  if (heavy && ringan.checked) document.querySelector('[value=sedang]').checked = true;
+  file = ok && !big ? f : null;
+  $('go').disabled = !file;
+  $('name').textContent = ok ? f.name + ' (' + fmt(f.size) + ')' : 'Tarik PDF ke sini atau klik untuk memilih';
+  if (!ok) say('File itu bukan PDF. Pilih file berakhiran .pdf.', true);
+  else if (big) say('File lebih dari 500 MB. Pecah dulu PDF-nya.', true);
+  else say(heavy ? 'File besar: pakai laptop atau PC. Mode Ringan dimatikan di atas 100 MB.' : '');
+}
+
+$('file').onchange = e => pick(e.target.files[0]);
+['dragover', 'dragleave', 'drop'].forEach(type => window.addEventListener(type, e => {
+  e.preventDefault();
+  $('drop').classList.toggle('over', type === 'dragover');
+  if (type === 'drop') pick(e.dataTransfer.files[0]);
+}));
+document.querySelectorAll('[name=mode]').forEach(r => r.onchange = () => $('result').hidden = true);
+
+function progress(i, n) {
+  $('prog').value = i / n;
+  say('Memproses halaman ' + i + ' dari ' + n);
+}
+
+// Ringan: simpan ulang struktur PDF tanpa mengubah isi halaman
+async function light(bytes) {
+  const doc = await PDFLib.PDFDocument.load(bytes, { updateMetadata: false });
+  return doc.save({ useObjectStreams: true });
+}
+
+// Sedang/Kuat: PDF dibaca per potongan, hasil disusun per halaman
+async function raster(f, { dpi, q }) {
+  pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+  const range = new pdfjsLib.PDFDataRangeTransport(f.size, null);
+  let fail;
+  const readError = new Promise((_, reject) => fail = reject);
+  range.requestDataRange = (begin, end) => f.slice(begin, end).arrayBuffer()
+    .then(b => range.onDataRange(begin, new Uint8Array(b))).catch(fail);
+  const task = pdfjsLib.getDocument({ range, rangeChunkSize: 1048576, disableAutoFetch: true, disableStream: true, isEvalSupported: false });
+  const canvas = document.createElement('canvas');
+  const parts = [], offsets = [], kids = [];
+  let length = 0;
+  const add = x => { parts.push(x); length += x.size ?? x.length; };
+  const obj = (id, body) => { offsets[id] = length; add(id + ' 0 obj\n' + body + '\nendobj\n'); };
+  try {
+    const src = await Promise.race([task.promise, readError]);
+    add('%PDF-1.4\n');
+    for (let i = 1; i <= src.numPages; i++) {
+      progress(i, src.numPages);
+      const page = await Promise.race([src.getPage(i), readError]);
+      const size = page.getViewport({ scale: 1 });
+      // batasi ukuran canvas agar halaman besar tidak membuat browser crash
+      const scale = Math.min(dpi / 72, Math.sqrt(12e6 / (size.width * size.height)));
+      const viewport = page.getViewport({ scale });
+      canvas.width = Math.ceil(viewport.width);
+      canvas.height = Math.ceil(viewport.height);
+      await Promise.race([page.render({ canvasContext: canvas.getContext('2d'), viewport, intent: 'print' }).promise, readError]);
+      const jpg = await new Promise(res => canvas.toBlob(res, 'image/jpeg', q));
+      if (!jpg) throw new Error('Gagal membuat gambar halaman');
+
+      const id = i * 3, W = size.width.toFixed(2), H = size.height.toFixed(2);
+      kids.push(id + ' 0 R');
+      obj(id, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Contents ${id + 1} 0 R /Resources << /XObject << /I ${id + 2} 0 R >> >> >>`);
+      const draw = `q ${W} 0 0 ${H} 0 0 cm /I Do Q`;
+      obj(id + 1, `<< /Length ${draw.length} >>\nstream\n${draw}\nendstream`);
+      offsets[id + 2] = length;
+      add(`${id + 2} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${canvas.width} /Height ${canvas.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpg.size} >>\nstream\n`);
+      add(jpg);
+      add('\nendstream\nendobj\n');
+      page.cleanup();
+      if (i % 10 === 0) await src.cleanup();
+    }
+    obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
+    obj(2, `<< /Type /Pages /Count ${kids.length} /Kids [${kids.join(' ')}] >>`);
+    const xref = length;
+    add(`xref\n0 ${offsets.length}\n0000000000 65535 f \n`);
+    for (let n = 1; n < offsets.length; n++) add(String(offsets[n]).padStart(10, '0') + ' 00000 n \n');
+    add(`trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`);
+    return new Blob(parts, { type: 'application/pdf' });
+  } finally {
+    task.destroy();
+  }
+}
+
+function lock(state) {
+  busy = state;
+  $('go').disabled = $('file').disabled = $('modes').disabled = state;
+}
+
+$('go').onclick = async () => {
+  const mode = document.querySelector('[name=mode]:checked').value;
+  lock(true);
+  $('result').hidden = true;
+  $('prog').hidden = mode === 'ringan';
+  $('prog').value = 0;
+  say('Membaca file');
+  try {
+    const out = mode === 'ringan'
+      ? new Blob([await light(new Uint8Array(await file.arrayBuffer()))], { type: 'application/pdf' })
+      : await raster(file, PRESET[mode]);
+    if (out.size >= file.size) {
+      say('PDF ini tidak bisa diperkecil dengan mode ini. Pakai file asli atau coba tingkat yang lebih kuat.');
+    } else {
+      if (url) URL.revokeObjectURL(url);
+      url = URL.createObjectURL(out);
+      $('download').href = url;
+      $('download').download = file.name.replace(/\.pdf$/i, '') + '-compressed.pdf';
+      $('sizeOld').textContent = fmt(file.size);
+      $('sizeNew').textContent = fmt(out.size);
+      $('summary').textContent = 'Hemat ' + ((1 - out.size / file.size) * 100).toFixed(1) + '%';
+      $('barNew').style.width = (out.size / file.size * 100) + '%';
+      $('result').hidden = false;
+      say('Selesai');
+    }
+  } catch (e) {
+    console.error(e);
+    say(/encrypt|password/i.test(e.name + e.message)
+      ? 'PDF ini terkunci. Hapus proteksinya dulu, lalu coba lagi.'
+      : 'Gagal memproses PDF. Cek koneksi internet dan pastikan file tidak rusak.', true);
+  }
+  $('prog').hidden = true;
+  lock(false);
+};
+</script>
+</body>
+</html>
